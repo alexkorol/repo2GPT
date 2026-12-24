@@ -93,8 +93,8 @@ Create a job with `POST /jobs`. The payload must include a `source` describing w
 {
   "source": {
     "type": "git",
-    "url": "https://github.com/openai/repo2gpt.git",
-    "ref": "main"
+    "url": "https://github.com/alexkorol/repo2GPT.git",
+    "ref": "master"
   },
   "chunk_token_limit": 3500,
   "enable_token_counts": true,
@@ -153,8 +153,10 @@ For bare-metal or virtual machine deployments you can rely on Gunicorn’s Uvico
 
 ```bash
 gunicorn api.server:app -k uvicorn.workers.UvicornWorker \
-  --bind 0.0.0.0:8000 --workers 2 --timeout 300
+  --bind 0.0.0.0:8000 --workers 1 --timeout 300
 ```
+
+Keep it to one worker. Each process holds its own job list and event stream, so a second worker returns `404` for jobs it did not create.
 
 Make sure the `REPO2GPT_STORAGE_ROOT` directory is writable by the service account and, when authentication is enabled, store the API key securely (for example via environment-injected secrets).
 

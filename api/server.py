@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional, Union
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Union
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
@@ -248,7 +248,7 @@ class EventBroker:
             await queue.put(event)
 
 class GitSource(BaseModel):
-    type: str = Field("git", const=True)
+    type: Literal["git"] = "git"
     url: HttpUrl
     ref: Optional[str] = None
 
@@ -257,7 +257,7 @@ class GitSource(BaseModel):
 
 
 class ArchiveUrlSource(BaseModel):
-    type: str = Field("archive_url", const=True)
+    type: Literal["archive_url"] = "archive_url"
     url: HttpUrl
     filename: Optional[str] = None
 
@@ -266,7 +266,7 @@ class ArchiveUrlSource(BaseModel):
 
 
 class ArchiveUploadSource(BaseModel):
-    type: str = Field("archive_upload", const=True)
+    type: Literal["archive_upload"] = "archive_upload"
     filename: str
     content_base64: str
 
@@ -357,7 +357,8 @@ def _threadsafe_emitter(loop: asyncio.AbstractEventLoop, job_id: str):
     return emit
 
 
-def _schedule_job(job_id: str) -> None:
+async def _schedule_job(job_id: str) -> None:
+    # Must be async: BackgroundTasks runs plain functions in a thread with no event loop.
     asyncio.create_task(_run_job(job_id))
 
 
@@ -372,7 +373,7 @@ def _safe_extract_tar(tar: tarfile.TarFile, destination: Path) -> None:
         member_path = (destination / member.name).resolve()
         if not str(member_path).startswith(str(destination)):
             raise ValueError("Archive contains invalid paths")
-    tar.extractall(destination)
+    tar.extractall(destination, filter="data")  # also blocks writes through symlinks
 
 
 def _safe_extract_zip(zip_file: zipfile.ZipFile, destination: Path) -> None:
@@ -431,7 +432,7 @@ def _download_archive(url: str, target: Path) -> Path:
 
 
 def _decode_archive(filename: str, content_base64: str, target: Path) -> Path:
-    target_path = target / filename
+    target_path = target / Path(filename).name  # never let a client-supplied path escape
     try:
         data = base64.b64decode(content_base64, validate=True)
     except (ValueError, binascii.Error) as exc:
@@ -498,7 +499,7 @@ def _prepare_repository(source: JobSource, job_dir: Path, emitter) -> Path:
         emitter("progress", message="Downloading archive", url=str(source.url))
         archive_path = _download_archive(str(source.url), archive_dir)
         if source.filename:
-            target_path = archive_dir / source.filename
+            target_path = archive_dir / Path(source.filename).name
             if target_path.exists():
                 target_path.unlink()
             archive_path.rename(target_path)
@@ -672,7 +673,7 @@ async def _run_job(job_id: str) -> None:
 @app.post("/jobs", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(require_api_key)])
 async def submit_job(request: JobCreateRequest, background_tasks: BackgroundTasks) -> JobResponse:
     try:
-        payload = request.model_dump()  # type: ignore[attr-defined]
+        payload = request.model_dump(mode="json")  # type: ignore[attr-defined]
     except AttributeError:
         payload = request.dict()
     record = await job_store.create_job(payload)
