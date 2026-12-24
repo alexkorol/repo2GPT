@@ -133,7 +133,7 @@ npm install
 npm run dev
 ```
 
-Pass the same API token that you configured on the FastAPI service. For production builds, run `npm run build` and serve the contents of `web/dist/` alongside the API (see [docs/deployment.md](docs/deployment.md) for hosting suggestions).
+Pass the same API token that you configured on the FastAPI service. The API accepts browser requests from `http://localhost:5173`; to serve the panel from anywhere else, set `REPO2GPT_CORS_ORIGINS` on the API to a comma-separated list of origins. For production builds, run `npm run build` and serve the contents of `web/dist/` alongside the API (see [docs/deployment.md](docs/deployment.md) for hosting suggestions).
 
 ### Authentication
 

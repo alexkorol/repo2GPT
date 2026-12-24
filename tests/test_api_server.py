@@ -101,3 +101,32 @@ def test_tar_symlink_cannot_write_outside_the_job_folder(server, tmp_path):
     )
     assert record.status is server.JobStatus.FAILED
     assert not list(victim.iterdir())
+
+
+@pytest.mark.parametrize(
+    "origin, allowed", [("http://localhost:5173", True), ("https://example.com", False)]
+)
+def test_web_panel_origin_passes_the_browser_preflight(server, origin, allowed):
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "OPTIONS",
+        "path": "/jobs",
+        "query_string": b"",
+        "headers": [
+            (b"origin", origin.encode()),
+            (b"access-control-request-method", b"POST"),
+            (b"access-control-request-headers", b"content-type,x-api-key"),
+        ],
+    }
+    asyncio.run(server.app(scope, receive, send))
+    headers = dict(sent[0]["headers"])
+    assert (sent[0]["status"] == 200) is allowed
+    assert (headers.get(b"access-control-allow-origin") == origin.encode()) is allowed

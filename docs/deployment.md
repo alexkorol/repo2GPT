@@ -16,7 +16,7 @@ This guide describes a minimal setup for hosting the FastAPI service (`api/serve
 
   The compiled assets will be emitted into `web/dist/`. Serve this directory via any static hosting mechanism and reverse proxy `/api` requests to the FastAPI server.
 
-- Expose the API over HTTPS and ensure CORS allows the web origin. The FastAPI application inherits `REPO2GPT_API_KEY`; no extra configuration is required when both services share the same domain.
+- Expose the API over HTTPS and set `REPO2GPT_CORS_ORIGINS` to the web origin (comma-separated for more than one). The FastAPI application inherits `REPO2GPT_API_KEY`; no extra configuration is required when both services share the same domain.
 
 ## Google Cloud Run
 

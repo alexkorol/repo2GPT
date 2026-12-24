@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from urllib.request import urlopen
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, HttpUrl, ValidationError
 
@@ -319,6 +320,15 @@ def _get_storage_root() -> Path:
 job_store = JobStore(_get_storage_root())
 event_broker = EventBroker()
 app = FastAPI(title="repo2GPT API", version="1.0.0")
+
+# The web panel runs on another origin (Vite's port 5173 in development).
+_cors_origins = os.getenv("REPO2GPT_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[origin.strip() for origin in _cors_origins.split(",") if origin.strip()],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-API-Key"],
+)
 
 
 def _format_sse(event: Dict[str, Any]) -> str:
