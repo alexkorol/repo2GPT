@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -104,3 +105,37 @@ def test_process_repo_workflow(monkeypatch, tmp_path) -> None:
     artifact = artifact_response["result"]["result"]["artifact"]
     assert artifact["content"] == "chunk-0"
     assert artifact["metadata"]["tokenCount"] == 10
+
+
+def _rpc(server: MCPServer, method: str, params: dict | None = None):
+    request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+    return asyncio.run(server.handle(request))["result"]
+
+
+def test_standard_mcp_methods(tmp_path) -> None:
+    (tmp_path / "app.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+    server = MCPServer(MCPConfig())
+
+    assert _rpc(server, "initialize", {"protocolVersion": "2025-03-26"})["protocolVersion"] == "2025-03-26"
+    assert _rpc(server, "initialize", {"protocolVersion": "unknown"})["protocolVersion"] == "2025-06-18"
+    assert _rpc(server, "ping") == {}
+
+    tools = _rpc(server, "tools/list")["tools"]
+    assert [tool["name"] for tool in tools] == ["processRepo", "listRecentJobs", "getArtifact"]
+
+    call = _rpc(server, "tools/call", {"name": "processRepo", "arguments": {"repository": str(tmp_path)}})
+    assert call["isError"] is False
+    assert json.loads(call["content"][0]["text"])["status"] == "completed"
+
+    notification = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    assert asyncio.run(server.handle(notification)) is None
+
+
+def test_github_token_only_goes_to_github() -> None:
+    lookalike = "https://github.com.example.net/owner/repo.git"
+    assert MCPServer._apply_github_pat(lookalike, "secret") == lookalike
+    # Sent as a password so GitPython masks it when a clone fails.
+    assert (
+        MCPServer._apply_github_pat("https://github.com/owner/repo.git", "secret")
+        == "https://x-access-token:secret@github.com/owner/repo.git"
+    )

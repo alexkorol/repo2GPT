@@ -178,10 +178,12 @@ Install dependencies with `pip install -r requirements.txt`, then start both ser
 
 ```bash
 uvicorn api.server:app --host 0.0.0.0 --port 8000  # REST API for background jobs
-uvicorn integrations.mcp.server:app --host 0.0.0.0 --port 3030  # MCP endpoint for IDE agents
+uvicorn integrations.mcp.server:app --host 127.0.0.1 --port 3030  # MCP endpoint for IDE agents
 ```
 
-The MCP server listens for JSON-RPC requests on `/` and offers three tools via `listTools`:
+The MCP server has no authentication and `processRepo` can read any local folder, so keep it on `127.0.0.1`.
+
+It speaks MCP over HTTP on `/` and offers three tools:
 
 - `processRepo` – clone or read a repository and return repo map + chunk artifacts.
 - `listRecentJobs` – enumerate the most recent MCP jobs and their artifact descriptors.
@@ -193,8 +195,10 @@ Use the `GET /healthz` endpoint on either service for basic readiness checks.
 
 Once the MCP server is running, register it with your editor or hosted agent:
 
-1. **OpenAI Codex** – open the Codex tool configuration panel, choose **Add MCP endpoint**, and supply the server URL (`http://localhost:3030/`). Codex will call `initialize`, `listTools`, and then invoke `callTool` as you issue prompts.
-2. **Anthropic Claude Code** – from the Claude Code sidebar choose **Custom tools → Connect endpoint**, enter the same URL, and confirm. Claude Code will immediately list the available tools and let you trigger `processRepo` from chat.
+```bash
+claude mcp add --transport http repo2gpt http://127.0.0.1:3030/
+codex mcp add repo2gpt --url http://127.0.0.1:3030/
+```
 
 Both clients automatically reuse the job identifiers returned by `processRepo` so you can later call `listRecentJobs` or `getArtifact` during the same session.
 

@@ -1,6 +1,7 @@
 """Model Context Protocol server for repo2GPT tooling."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -12,7 +13,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import quote, urlparse, urlunparse
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from git import GitCommandError, Repo
 
 from repo2gpt import (
@@ -27,6 +28,7 @@ from repo2gpt import (
 )
 
 JSONRPC_VERSION = "2.0"
+MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")  # newest first
 SERVER_NAME = "repo2gpt-mcp"
 SERVER_VERSION = "0.1.0"
 
@@ -219,19 +221,28 @@ class MCPServer:
 
     async def handle(self, payload: Any) -> Any:
         if isinstance(payload, list):
-            return [await self._handle_single(item) for item in payload]
+            replies = [await self._handle_single(item) for item in payload]
+            return [reply for reply in replies if reply is not None]
         return await self._handle_single(payload)
 
-    async def _handle_single(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def _handle_single(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         request_id = request.get("id")
         method = request.get("method")
+        if str(method).startswith("notifications/"):
+            return None  # notifications must not be answered
         try:
             if request.get("jsonrpc") != JSONRPC_VERSION:
                 raise MCPError(-32600, "Invalid JSON-RPC version", data={"expected": JSONRPC_VERSION})
             if method == "initialize":
                 result = self._handle_initialize(request.get("params") or {})
-            elif method == "listTools":
+            elif method == "ping":
+                result = {}
+            elif method in {"tools/list", "listTools"}:
                 result = self._handle_list_tools()
+            elif method == "tools/call":
+                outcome = await self._handle_call_tool(request.get("params") or {})
+                text = json.dumps(outcome["result"])
+                result = {"content": [{"type": "text", "text": text}], "isError": False}
             elif method == "callTool":
                 result = await self._handle_call_tool(request.get("params") or {})
             else:
@@ -241,8 +252,9 @@ class MCPServer:
             return exc.to_json(request_id)
 
     def _handle_initialize(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        requested = params.get("protocolVersion")
         return {
-            "protocolVersion": JSONRPC_VERSION,
+            "protocolVersion": requested if requested in MCP_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSIONS[0],
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "capabilities": {
                 "tools": {
@@ -529,10 +541,10 @@ class MCPServer:
         parsed = urlparse(url)
         if parsed.scheme not in {"https", "http"}:
             return url
-        if "github.com" not in parsed.netloc.lower():
+        if parsed.hostname not in {"github.com", "www.github.com"}:
             return url
         encoded = quote(pat, safe="")
-        netloc = f"{encoded}@{parsed.netloc}"
+        netloc = f"x-access-token:{encoded}@{parsed.netloc}"  # GitPython masks passwords in errors
         return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
 
 
@@ -541,10 +553,10 @@ def create_app(config: Optional[MCPConfig] = None) -> FastAPI:
     app = FastAPI(title="repo2GPT MCP Server")
 
     @app.post("/")
-    async def handle(request: Request) -> JSONResponse:  # type: ignore[override]
+    async def handle(request: Request) -> Response:  # type: ignore[override]
         payload = await request.json()
         response = await server.handle(payload)
-        return JSONResponse(response)
+        return JSONResponse(response) if response else Response(status_code=202)
 
     @app.get("/healthz")
     async def healthcheck() -> Dict[str, str]:
