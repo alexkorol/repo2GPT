@@ -31,6 +31,35 @@ JSONRPC_VERSION = "2.0"
 MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")  # newest first
 SERVER_NAME = "repo2gpt-mcp"
 SERVER_VERSION = "0.1.0"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_loopback_origin(origin: str) -> bool:
+    parsed = urlparse(origin)
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path not in {"", "/"} or parsed.params or parsed.query or parsed.fragment:
+        return False
+    try:
+        _ = parsed.port
+    except ValueError:
+        return False
+    return (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
+
+
+def _is_loopback_host(host: str) -> bool:
+    parsed = urlparse(f"//{host}")
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return False
+    try:
+        _ = parsed.port
+    except ValueError:
+        return False
+    return (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
 
 
 class MCPError(Exception):
@@ -539,12 +568,18 @@ class MCPServer:
         if not pat:
             return url
         parsed = urlparse(url)
-        if parsed.scheme not in {"https", "http"}:
+        if parsed.scheme != "https":
             return url
-        if parsed.hostname not in {"github.com", "www.github.com"}:
+        hostname = (parsed.hostname or "").lower()
+        if hostname not in {"github.com", "www.github.com"}:
+            return url
+        try:
+            port = parsed.port
+        except ValueError:
             return url
         encoded = quote(pat, safe="")
-        netloc = f"x-access-token:{encoded}@{parsed.netloc}"  # GitPython masks passwords in errors
+        host_port = f"{hostname}:{port}" if port is not None else hostname
+        netloc = f"x-access-token:{encoded}@{host_port}"  # GitPython masks passwords in errors
         return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
 
 
@@ -554,6 +589,19 @@ def create_app(config: Optional[MCPConfig] = None) -> FastAPI:
 
     @app.post("/")
     async def handle(request: Request) -> Response:  # type: ignore[override]
+        origin = request.headers.get("origin")
+        if origin is not None and not _is_loopback_origin(origin):
+            return JSONResponse({"error": "Origin not allowed"}, status_code=403)
+        server_info = request.scope.get("server")
+        bound_host = (server_info[0] if server_info else "").lower()
+        if not bound_host or bound_host in _LOOPBACK_HOSTS:
+            host = request.headers.get("host")
+            if host is not None and not _is_loopback_host(host):
+                return JSONResponse({"error": "Host not allowed"}, status_code=403)
+        content_type = request.headers.get("content-type", "")
+        media_type = content_type.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            return JSONResponse({"error": "Content-Type must be application/json"}, status_code=415)
         payload = await request.json()
         response = await server.handle(payload)
         return JSONResponse(response) if response else Response(status_code=202)

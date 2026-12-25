@@ -367,9 +367,14 @@ def _threadsafe_emitter(loop: asyncio.AbstractEventLoop, job_id: str):
     return emit
 
 
+_background_tasks: set[asyncio.Task[Any]] = set()
+
+
 async def _schedule_job(job_id: str) -> None:
     # Must be async: BackgroundTasks runs plain functions in a thread with no event loop.
-    asyncio.create_task(_run_job(job_id))
+    task = asyncio.create_task(_run_job(job_id))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 def _clean_workspace(path: Path) -> None:
@@ -381,7 +386,7 @@ def _safe_extract_tar(tar: tarfile.TarFile, destination: Path) -> None:
     destination = destination.resolve()
     for member in tar.getmembers():
         member_path = (destination / member.name).resolve()
-        if not str(member_path).startswith(str(destination)):
+        if not member_path.is_relative_to(destination):
             raise ValueError("Archive contains invalid paths")
     tar.extractall(destination, filter="data")  # also blocks writes through symlinks
 
@@ -389,8 +394,10 @@ def _safe_extract_tar(tar: tarfile.TarFile, destination: Path) -> None:
 def _safe_extract_zip(zip_file: zipfile.ZipFile, destination: Path) -> None:
     destination = destination.resolve()
     for info in zip_file.infolist():
+        if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+            raise ValueError("Archive contains unsupported symlink entries")
         member_path = (destination / info.filename).resolve()
-        if not str(member_path).startswith(str(destination)):
+        if not member_path.is_relative_to(destination):
             raise ValueError("Archive contains invalid paths")
     zip_file.extractall(destination)
 
@@ -750,11 +757,21 @@ async def stream_job_events(job_id: str, request: Request) -> StreamingResponse:
     async def event_generator() -> AsyncIterator[str]:
         queue = await event_broker.subscribe(job_id)
         last_event_id = 0
+        terminal_statuses = {JobStatus.COMPLETED.value, JobStatus.FAILED.value}
         try:
-            for event in record.events:
+            current = await job_store.get_job(job_id)
+            replayed = list(current.events) if current is not None else list(record.events)
+            for event in replayed:
                 payload = event.to_dict()
                 last_event_id = max(last_event_id, payload.get("id", 0))
                 yield _format_sse(payload)
+                if (
+                    payload.get("event") == "status"
+                    and payload.get("data", {}).get("status") in terminal_statuses
+                ):
+                    return
+            if current is not None and current.status in {JobStatus.COMPLETED, JobStatus.FAILED}:
+                return
             while True:
                 if await request.is_disconnected():
                     break
@@ -770,7 +787,7 @@ async def stream_job_events(job_id: str, request: Request) -> StreamingResponse:
                 yield _format_sse(event)
                 if event.get("event") == "status":
                     status_value = event.get("data", {}).get("status")
-                    if status_value in {JobStatus.COMPLETED.value, JobStatus.FAILED.value}:
+                    if status_value in terminal_statuses:
                         break
         finally:
             await event_broker.unsubscribe(job_id, queue)

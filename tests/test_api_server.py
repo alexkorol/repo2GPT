@@ -130,3 +130,141 @@ def test_web_panel_origin_passes_the_browser_preflight(server, origin, allowed):
     headers = dict(sent[0]["headers"])
     assert (sent[0]["status"] == 200) is allowed
     assert (headers.get(b"access-control-allow-origin") == origin.encode()) is allowed
+
+
+def _asgi_call(app, method: str, path: str, *, headers=None, body: bytes = b""):
+    sent = []
+    body_sent = False
+    disconnect = asyncio.Event()
+
+    async def receive():
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "query_string": b"",
+        "headers": headers or [],
+    }
+    asyncio.run(asyncio.wait_for(app(scope, receive, send), timeout=5))
+    status = sent[0]["status"]
+    resp_headers = dict(sent[0]["headers"])
+    resp_body = b"".join(msg.get("body", b"") for msg in sent if msg["type"] == "http.response.body")
+    return status, resp_headers, resp_body
+
+
+def test_safe_extract_zip_rejects_sibling_prefix_and_symlinks(server, tmp_path):
+    dest = tmp_path / "extracted"
+    dest.mkdir()
+
+    sibling_buf = io.BytesIO()
+    with zipfile.ZipFile(sibling_buf, "w") as zf:
+        zf.writestr("../extracted_evil/pwn.txt", "evil")
+    sibling_buf.seek(0)
+    with zipfile.ZipFile(sibling_buf, "r") as zf:
+        with pytest.raises(ValueError, match="invalid paths"):
+            server._safe_extract_zip(zf, dest)
+
+    symlink_buf = io.BytesIO()
+    with zipfile.ZipFile(symlink_buf, "w") as zf:
+        info = zipfile.ZipInfo("link")
+        info.create_system = 3
+        info.external_attr = (0o120777 << 16)
+        zf.writestr(info, "/etc/passwd")
+    symlink_buf.seek(0)
+    with zipfile.ZipFile(symlink_buf, "r") as zf:
+        with pytest.raises(ValueError, match="symlink"):
+            server._safe_extract_zip(zf, dest)
+
+
+def test_safe_extract_tar_rejects_sibling_prefix(server, tmp_path):
+    dest = tmp_path / "extracted"
+    dest.mkdir()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo("../extracted_evil/pwn.txt")
+        info.size = 4
+        tf.addfile(info, io.BytesIO(b"evil"))
+    buf.seek(0)
+    with tarfile.open(fileobj=buf, mode="r:gz") as tf:
+        with pytest.raises(ValueError, match="invalid paths"):
+            server._safe_extract_tar(tf, dest)
+
+
+def test_http_auth_get_job_and_sse_terminal_close(server, monkeypatch):
+    monkeypatch.setenv("REPO2GPT_API_KEY", "test-secret")
+    payload = json.dumps(
+        {"source": {"type": "archive_upload", "filename": "repo.zip", "content_base64": _zip_base64()}}
+    ).encode()
+
+    # Missing or wrong API key -> 401
+    status, _, _ = _asgi_call(
+        server.app, "POST", "/jobs", headers=[(b"content-type", b"application/json")], body=payload
+    )
+    assert status == 401
+
+    status, _, _ = _asgi_call(
+        server.app,
+        "POST",
+        "/jobs",
+        headers=[(b"content-type", b"application/json"), (b"x-api-key", b"wrong")],
+        body=payload,
+    )
+    assert status == 401
+
+    # Run a job to completion, then verify GET /jobs/{id} and SSE terminal close over HTTP
+    record = _run_job(
+        server, {"type": "archive_upload", "filename": "repo.zip", "content_base64": _zip_base64()}
+    )
+    assert record.status is server.JobStatus.COMPLETED
+
+    status, _, _ = _asgi_call(server.app, "GET", f"/jobs/{record.id}")
+    assert status == 401
+
+    auth_headers = [(b"x-api-key", b"test-secret")]
+    status, _, body = _asgi_call(server.app, "GET", f"/jobs/{record.id}", headers=auth_headers)
+    assert status == 200
+    job_data = json.loads(body)
+    assert job_data["id"] == record.id
+    assert job_data["status"] == "completed"
+
+    # SSE stream for an already-completed job must replay events and close cleanly (not hang).
+    status, resp_headers, sse_body = _asgi_call(
+        server.app, "GET", f"/jobs/{record.id}/events", headers=auth_headers
+    )
+    assert status == 200
+    assert resp_headers.get(b"content-type", b"").startswith(b"text/event-stream")
+    text = sse_body.decode("utf-8")
+    assert "event: status" in text
+    assert '"completed"' in text
+
+
+def test_schedule_job_tracks_and_discards_background_task(server, monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fake_run_job(job_id: str) -> None:
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(server, "_run_job", fake_run_job)
+
+    async def scenario():
+        await server._schedule_job("job-123")
+        await started.wait()
+        assert len(server._background_tasks) == 1
+        release.set()
+        await asyncio.gather(*list(server._background_tasks))
+        await asyncio.sleep(0)
+        assert len(server._background_tasks) == 0
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))

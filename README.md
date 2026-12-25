@@ -133,11 +133,11 @@ npm install
 npm run dev
 ```
 
-Pass the same API token that you configured on the FastAPI service. The API accepts browser requests from `http://localhost:5173`; to serve the panel from anywhere else, set `REPO2GPT_CORS_ORIGINS` on the API to a comma-separated list of origins. For production builds, run `npm run build` and serve the contents of `web/dist/` alongside the API (see [docs/deployment.md](docs/deployment.md) for hosting suggestions).
+Pass the same API token that you configured on the FastAPI service. The API accepts browser requests from `http://localhost:5173` and `http://127.0.0.1:5173`; to serve the panel from anywhere else, set `REPO2GPT_CORS_ORIGINS` on the API to a comma-separated list of origins. For production builds, run `npm run build` and serve the contents of `web/dist/` alongside the API (see [docs/deployment.md](docs/deployment.md) for hosting suggestions).
 
 ### Authentication
 
-Set the `REPO2GPT_API_KEY` environment variable to enforce API-key based authentication. When configured, every request must include an `X-API-Key` header that matches the configured secret. Leave the variable unset for unauthenticated local development.
+Set the `REPO2GPT_API_KEY` environment variable to enforce API-key based authentication. When configured, every request must include an `X-API-Key` header that matches the configured secret. Leaving `REPO2GPT_API_KEY` unset allows unauthenticated local API requests (for example via `curl` or scripts), though the React web control panel (`web/src/App.tsx`) still prompts for a non-empty API key in Settings before showing the dashboard (enter any placeholder token when `REPO2GPT_API_KEY` is unset, or set `REPO2GPT_API_KEY` and use the same value in the panel).
 
 ### Deployment
 

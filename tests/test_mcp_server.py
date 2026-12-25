@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from integrations.mcp.server import MCPConfig, MCPServer
+from integrations.mcp.server import MCPConfig, MCPServer, create_app
 from repo2gpt import RepoSnapshot, RepoSnapshotChunk, TokenEstimator
 
 
@@ -134,8 +134,118 @@ def test_standard_mcp_methods(tmp_path) -> None:
 def test_github_token_only_goes_to_github() -> None:
     lookalike = "https://github.com.example.net/owner/repo.git"
     assert MCPServer._apply_github_pat(lookalike, "secret") == lookalike
+    # Plaintext HTTP must never receive the PAT.
+    plaintext = "http://github.com/owner/repo.git"
+    assert MCPServer._apply_github_pat(plaintext, "secret") == plaintext
     # Sent as a password so GitPython masks it when a clone fails.
     assert (
         MCPServer._apply_github_pat("https://github.com/owner/repo.git", "secret")
         == "https://x-access-token:secret@github.com/owner/repo.git"
     )
+    # Existing userinfo is stripped so the netloc never contains double '@'.
+    assert (
+        MCPServer._apply_github_pat("https://alice@github.com/owner/repo.git", "secret")
+        == "https://x-access-token:secret@github.com/owner/repo.git"
+    )
+    assert (
+        MCPServer._apply_github_pat("https://alice:old@github.com:443/owner/repo.git", "secret")
+        == "https://x-access-token:secret@github.com:443/owner/repo.git"
+    )
+
+
+def _asgi_post(app, headers: list[tuple[bytes, bytes]], body: bytes, server=("127.0.0.1", 3030)):
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/",
+        "query_string": b"",
+        "headers": headers,
+        "server": server,
+    }
+    asyncio.run(app(scope, receive, send))
+    status = sent[0]["status"]
+    resp_body = b"".join(msg.get("body", b"") for msg in sent if msg["type"] == "http.response.body")
+    return status, resp_body
+
+
+def test_mcp_http_rejects_cross_origin_text_plain_and_non_loopback_host() -> None:
+    app = create_app(MCPConfig())
+    rpc_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode()
+
+    # Cross-site browser CSRF probe (Origin: https://evil.example + Content-Type: text/plain) -> 403
+    status, _ = _asgi_post(
+        app,
+        [
+            (b"origin", b"https://evil.example"),
+            (b"content-type", b"text/plain"),
+            (b"host", b"127.0.0.1:3030"),
+        ],
+        rpc_body,
+    )
+    assert status == 403
+
+    # Cross-site Origin even with application/json -> 403
+    status, _ = _asgi_post(
+        app,
+        [
+            (b"origin", b"https://evil.example"),
+            (b"content-type", b"application/json"),
+            (b"host", b"127.0.0.1:3030"),
+        ],
+        rpc_body,
+    )
+    assert status == 403
+
+    # DNS rebinding probe with non-loopback Host -> 403
+    status, _ = _asgi_post(
+        app,
+        [
+            (b"content-type", b"application/json"),
+            (b"host", b"evil.example:3030"),
+        ],
+        rpc_body,
+    )
+    assert status == 403
+
+    # Missing Origin + text/plain -> 415
+    status, _ = _asgi_post(
+        app,
+        [
+            (b"content-type", b"text/plain"),
+            (b"host", b"127.0.0.1:3030"),
+        ],
+        rpc_body,
+    )
+    assert status == 415
+
+    # Non-browser CLI/SDK client (no Origin, loopback Host, application/json) -> 200
+    status, body = _asgi_post(
+        app,
+        [
+            (b"content-type", b"application/json; charset=utf-8"),
+            (b"host", b"127.0.0.1:3030"),
+        ],
+        rpc_body,
+    )
+    assert status == 200
+    assert "tools" in json.loads(body)["result"]
+
+    # Explicit loopback Origin + application/json -> 200
+    status, _ = _asgi_post(
+        app,
+        [
+            (b"origin", b"http://localhost:5173"),
+            (b"content-type", b"application/json"),
+            (b"host", b"localhost:3030"),
+        ],
+        rpc_body,
+    )
+    assert status == 200

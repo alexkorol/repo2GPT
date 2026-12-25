@@ -33,7 +33,7 @@ This guide describes a minimal setup for hosting the FastAPI service (`api/serve
 
 1. **Web service**
    - Create a Render Web Service from the repository.
-   - Use a start command similar to `bash run.sh` after augmenting `run.sh` to perform `npm install && npm run build` and to serve the compiled UI (for example, via `uvicorn main:app --host 0.0.0.0 --port $PORT`).
+   - Use a start command similar to `bash run.sh` after augmenting `run.sh` to perform `npm install && npm run build` and to serve the compiled UI (for example, via `uvicorn api.server:app --host 0.0.0.0 --port $PORT`).
 2. **Static site**
    - Alternatively, provision a separate Render Static Site that runs `npm install && npm run build` in the `web/` directory and serves `web/dist`. Pair it with a Web Service running the API and configure a custom domain/subdomain for each.
 3. **Environment variables**
@@ -45,8 +45,8 @@ This guide describes a minimal setup for hosting the FastAPI service (`api/serve
    - Add the official Node.js buildpack first to compile the Vite bundle, then Python to install the FastAPI dependencies.
    - Use a `heroku-postbuild` script inside `web/package.json` or a root-level `Procfile` command to run `npm install --prefix web && npm run build --prefix web` before launching the server.
 2. **Procfile**
-   - Example: `web: uvicorn main:app --host 0.0.0.0 --port $PORT`
-   - Extend `main.py` (or create a dedicated ASGI entry point) that mounts the static files from `web/dist` and includes the API router under `/api` so that Heroku serves both UI and backend from one dyno.
+   - Example: `web: uvicorn api.server:app --host 0.0.0.0 --port $PORT`
+   - Extend `api/server.py` (or create a dedicated ASGI entry point) that mounts the static files from `web/dist` and includes the API router under `/api` so that Heroku serves both UI and backend from one dyno.
 3. **Persistent storage**
    - Heroku’s ephemeral filesystem resets on each deploy. Use an S3 bucket or another external storage provider for `REPO2GPT_STORAGE_ROOT` (e.g., via `s3fs` or by overriding the job store implementation) if persistence is required.
 
